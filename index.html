@@ -1,0 +1,96 @@
+<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Aplikasi Organisasi</title>
+<style>
+:root{--brand:#3653c9;--bg:#f4f5f8;--card:#fff;--tx:#1c2030;--ln:#dde0e8;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#12141b;--card:#1c1f29;--tx:#eceef5;--ln:#30344a;color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.5 system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:14px}header{background:linear-gradient(135deg,var(--brand),#171c3d);color:#fff;border-radius:20px;padding:20px;margin-bottom:12px}h1{margin:0;font-size:23px}
+.c{background:var(--card);border:1px solid var(--ln);border-radius:16px;padding:16px;margin-bottom:12px}
+input,select,button{width:100%;font:inherit;padding:11px;margin-top:8px;border-radius:10px;border:1px solid var(--ln);background:var(--card);color:var(--tx)}
+button{background:var(--brand);color:#fff;border:0;font-weight:600}video,img{width:100%;border-radius:12px}
+</style></head><body><main><header><h1 id="org">Organisasi</h1><span id="sub"></span></header><div id="view">Memuat…</div></main>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+// GANTI bagian ini dengan konfigurasi dari Firebase
+const firebaseConfig={
+  apiKey:"ISI",
+  authDomain:"ISI",
+  projectId:"ISI",
+  appId:"ISI"
+};
+firebase.initializeApp(firebaseConfig);
+const auth=firebase.auth(),db=firebase.firestore();
+const $=i=>document.getElementById(i),view=$("view");
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const roles=["Menunggu","Anggota","Ketua","Sekretaris","Bendahara","Divisi Media","Admin"];
+let me,cfg={},newName="",stream;
+const fail=e=>alert("Gagal: "+(e.message||e));
+
+auth.onAuthStateChanged(async u=>{
+  if(!u)return login();
+  try{
+    const ref=db.doc("users/"+u.uid);let s=await ref.get();
+    if(!s.exists){await ref.set({name:newName||u.email.split("@")[0],role:"Menunggu"});s=await ref.get()}
+    me={id:u.uid,...s.data()};
+    if(me.role!="Menunggu")cfg=(await db.doc("settings/app").get()).data()||{};
+    home();
+  }catch(e){fail(e)}
+});
+
+function login(){
+  view.innerHTML=`<div class="c"><input id="nm" placeholder="Nama lengkap (khusus daftar)"><input id="em" type="email" placeholder="Email"><input id="pw" type="password" placeholder="Kata sandi (min. 6)"><button id="in">Masuk</button><button id="up">Daftar baru</button></div>`;
+  $("in").onclick=()=>auth.signInWithEmailAndPassword($("em").value,$("pw").value).catch(fail);
+  $("up").onclick=()=>{newName=$("nm").value.trim();if(!newName)return alert("Isi nama dulu");auth.createUserWithEmailAndPassword($("em").value,$("pw").value).catch(fail)};
+}
+
+async function home(){
+  $("org").textContent=cfg.name||"Organisasi";$("sub").textContent=me.name+" · "+me.role;
+  if(cfg.color)document.documentElement.style.setProperty("--brand",cfg.color);
+  const out=`<button id="out">Keluar</button>`;
+  if(me.role=="Menunggu"){view.innerHTML=`<div class="c">Akunmu menunggu persetujuan admin. Muat ulang setelah disetujui.</div>`+out}
+  else{
+    view.innerHTML=`<div class="c"><b>Absensi</b><p>Selfie dan lokasimu disimpan untuk absensi dan bisa dilihat admin serta ketua.</p><video id="v" autoplay playsinline muted hidden></video><button id="cam">Buka kamera</button><button id="go" hidden>Absen sekarang</button></div><div id="hist"></div><div id="adm"></div>`+out;
+    $("cam").onclick=async()=>{try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user"}});$("v").srcObject=stream;$("v").hidden=$("go").hidden=false;$("cam").hidden=true}catch(e){fail(e)}};
+    $("go").onclick=absen;
+    riwayat().catch(fail);if(me.role=="Admin")admin().catch(fail);
+  }
+  $("out").onclick=()=>{stop();auth.signOut()};
+}
+const stop=()=>stream&&stream.getTracks().forEach(t=>t.stop());
+
+function dist(a,b,c,d){const r=Math.PI/180,x=Math.sin((c-a)*r/2)**2+Math.cos(a*r)*Math.cos(c*r)*Math.sin((d-b)*r/2)**2;return 12742000*Math.asin(Math.sqrt(x))}
+const locate=()=>new Promise((ok,no)=>navigator.geolocation.getCurrentPosition(p=>ok(p.coords),no,{enableHighAccuracy:true,timeout:15000,maximumAge:0}));
+
+async function absen(){
+  const b=$("go");b.disabled=true;b.textContent="Mengecek lokasi…";
+  try{
+    if(cfg.lat==null)throw"Lokasi absen belum diatur admin";
+    const v=$("v");if(!v.videoWidth)throw"Kamera belum siap";
+    const p=await locate(),m=Math.round(dist(p.latitude,p.longitude,cfg.lat,cfg.lng));
+    if(m>cfg.radius)throw`Kamu ${m} m dari lokasi (maksimal ${cfg.radius} m)`;
+    const c=document.createElement("canvas");c.width=320;c.height=320*v.videoHeight/v.videoWidth;c.getContext("2d").drawImage(v,0,0,c.width,c.height);
+    const day=new Date().toLocaleDateString("sv");
+    await db.doc(`absen/${me.id}_${day}`).set({uid:me.id,name:me.name,meter:m,photo:c.toDataURL("image/jpeg",.6),time:firebase.firestore.FieldValue.serverTimestamp()})
+      .catch(e=>{throw e.code=="permission-denied"?"Ditolak. Mungkin kamu sudah absen hari ini.":e});
+    stop();alert("Absen berhasil");home();
+  }catch(e){fail(e);b.disabled=false;b.textContent="Absen sekarang"}
+}
+
+async function riwayat(){
+  const lead=["Admin","Ketua"].includes(me.role),col=db.collection("absen");
+  const q=await(lead?col.orderBy("time","desc").limit(30):col.where("uid","==",me.id)).get();
+  const rows=q.docs.map(d=>d.data()).sort((a,b)=>b.time.seconds-a.time.seconds);
+  $("hist").innerHTML=rows.map(a=>`<div class="c"><b>${esc(a.name)}</b><br>${a.time.toDate().toLocaleString("id-ID")} · ${esc(a.meter)} m${lead?`<img src="${esc(a.photo)}" alt="selfie">`:""}</div>`).join("");
+}
+
+async function admin(){
+  const us=(await db.collection("users").get()).docs;
+  $("adm").innerHTML=`<div class="c"><b>Anggota</b>${us.map(d=>`<p>${esc(d.data().name)}<select data-id="${d.id}" ${d.id==me.id?"disabled":""}>${roles.map(r=>`<option${r==d.data().role?" selected":""}>${r}</option>`).join("")}</select></p>`).join("")}</div>
+  <div class="c"><b>Pengaturan</b><input id="on" placeholder="Nama organisasi" value="${esc(cfg.name||"")}"><input id="oc" type="color" value="${esc(cfg.color||"#3653c9")}"><input id="rd" type="number" placeholder="Radius (meter)" value="${esc(cfg.radius||100)}"><button id="sv">Simpan</button><button id="loc">Jadikan posisiku lokasi absen</button></div>`;
+  $("adm").querySelectorAll("select").forEach(s=>s.onchange=()=>db.doc("users/"+s.dataset.id).update({role:s.value}).catch(fail));
+  const save=async extra=>{await db.doc("settings/app").set({name:$("on").value,color:$("oc").value,radius:+$("rd").value||100,...extra},{merge:true});cfg=(await db.doc("settings/app").get()).data();alert("Tersimpan");home()};
+  $("sv").onclick=()=>save({}).catch(fail);
+  $("loc").onclick=()=>locate().then(p=>save({lat:p.latitude,lng:p.longitude})).catch(fail);
+}
+</script></body></html>
